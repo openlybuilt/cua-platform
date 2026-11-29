@@ -1,5 +1,35 @@
 import { NextRequest } from "next/server";
 
+const MAX_BODY_BYTES = 1024 * 1024;
+
+async function readJsonBody(request: NextRequest): Promise<string | null> {
+  const stream = request.body;
+  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) {
+    void stream?.cancel().catch(() => {});
+    return null;
+  }
+  if (!stream) return "";
+
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function error(message: string, status: number) {
   return Response.json({ error: message }, { status, headers: { "cache-control": "no-store" } });
 }
@@ -15,10 +45,9 @@ export async function backendRequest(request: NextRequest, path: string): Promis
   try {
     let body: string | undefined;
     if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "DELETE") {
-      const length = Number(request.headers.get("content-length") ?? 0);
-      if (length > 1024 * 1024) return error("Request is too large.", 413);
-      body = await request.text();
-      if (new TextEncoder().encode(body).byteLength > 1024 * 1024) return error("Request is too large.", 413);
+      const received = await readJsonBody(request);
+      if (received === null) return error("Request is too large.", 413);
+      body = received;
     }
     const headers = new Headers();
     if (body !== undefined) headers.set("content-type", "application/json");
